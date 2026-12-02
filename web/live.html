@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rollback Engine - Live</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            font-family: "Segoe UI", sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            overflow: hidden;
+            background: #08101d;
+            color: #e8f1ff;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .hud {
+            position: fixed;
+            top: 20px;
+            left: 24px;
+            min-width: 235px;
+            padding: 14px 16px;
+            border: 1px solid rgba(140, 190, 255, 0.25);
+            border-radius: 10px;
+            background: rgba(8, 16, 29, 0.84);
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+            line-height: 1.6;
+        }
+
+        .hp-track {
+            width: 195px;
+            height: 10px;
+            margin: 4px 0 6px;
+            overflow: hidden;
+            border-radius: 999px;
+            background: #273449;
+        }
+
+        #hp-fill {
+            width: 100%;
+            height: 100%;
+            background: #38d17b;
+            transition: width 0.18s ease, background 0.18s ease;
+        }
+
+        .connection {
+            position: fixed;
+            top: 24px;
+            right: 26px;
+            color: #78edaa;
+            font-weight: 600;
+        }
+
+        .connection.offline {
+            color: #ff7777;
+        }
+
+        .waiting {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            padding: 14px 22px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 8px;
+            background: rgba(8, 16, 29, 0.88);
+            color: #d7e5ff;
+            transform: translate(-50%, -50%);
+        }
+
+        .knocked-out {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            z-index: 3;
+            color: #ff4d4d;
+            font-size: clamp(38px, 8vw, 88px);
+            font-weight: 900;
+            letter-spacing: 0.08em;
+            text-align: center;
+            text-shadow: 0 4px 16px #000;
+            transform: translate(-50%, -50%);
+        }
+
+        .knocked-out small {
+            display: block;
+            margin-top: 12px;
+            color: #ffd0d0;
+            font-size: 14px;
+            font-weight: 400;
+            letter-spacing: normal;
+        }
+
+        .controls {
+            position: fixed;
+            bottom: 22px;
+            left: 50%;
+            color: #aabbd5;
+            transform: translateX(-50%);
+            white-space: nowrap;
+        }
+
+        .debug-strip {
+            position: fixed;
+            bottom: 14px;
+            left: 16px;
+            max-width: min(48vw, 620px);
+            padding: 8px 10px;
+            border: 1px solid rgba(140, 190, 255, 0.2);
+            border-radius: 6px;
+            background: rgba(4, 9, 17, 0.86);
+            color: #9eb4d3;
+            font: 11px/1.45 Consolas, "Courier New", monospace;
+            overflow-wrap: anywhere;
+        }
+
+        .file-warning {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            z-index: 3;
+            width: min(90vw, 760px);
+            color: #ff4747;
+            font-size: clamp(24px, 4vw, 48px);
+            font-weight: 800;
+            text-align: center;
+            text-shadow: 0 3px 10px #000;
+            transform: translate(-50%, -50%);
+        }
+
+        #damage {
+            position: fixed;
+            pointer-events: none;
+            color: #ff6565;
+            font-size: 24px;
+            font-weight: 800;
+            opacity: 0;
+            text-shadow: 0 2px 4px #000;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="game"></canvas>
+
+    <section class="hud">
+        <div>HP <span id="hp-value">100</span></div>
+        <div class="hp-track"><div id="hp-fill"></div></div>
+        <div>Tick: <span id="tick">0</span></div>
+        <div>Position: (<span id="x">0</span>, <span id="y">0</span>)</div>
+        <div>Command: <span id="label">idle</span></div>
+    </section>
+    <div id="connection" class="connection offline">Server offline</div>
+    <div id="waiting" class="waiting" hidden>
+        Waiting for prediction client to connect...
+    </div>
+    <div id="knocked-out" class="knocked-out" hidden>
+        KNOCKED OUT
+        <small>Restart the server and client to play again</small>
+    </div>
+    <div class="controls">W A S D: move&nbsp;&nbsp;&nbsp; SPACE: take hit (-10 HP)</div>
+    <div id="debug-strip" class="debug-strip"></div>
+    <div id="file-warning" class="file-warning" hidden>
+        Open this page at http://localhost:8080/live.html, not as a file.
+    </div>
+    <div id="damage">-10</div>
+
+    <script>
+        const canvas = document.getElementById("game");
+        const context = canvas.getContext("2d");
+        const connection = document.getElementById("connection");
+        const waiting = document.getElementById("waiting");
+        const knockedOut = document.getElementById("knocked-out");
+        const damage = document.getElementById("damage");
+        const hpFill = document.getElementById("hp-fill");
+        const hpValue = document.getElementById("hp-value");
+        const tickValue = document.getElementById("tick");
+        const xValue = document.getElementById("x");
+        const yValue = document.getElementById("y");
+        const labelValue = document.getElementById("label");
+        const debugStrip = document.getElementById("debug-strip");
+        const fileWarning = document.getElementById("file-warning");
+
+        const heldKeys = new Set();
+        const movementLabels = new Map([
+            ["KeyW", "w"],
+            ["ArrowUp", "w"],
+            ["KeyA", "a"],
+            ["ArrowLeft", "a"],
+            ["KeyS", "s"],
+            ["ArrowDown", "s"],
+            ["KeyD", "d"],
+            ["ArrowRight", "d"]
+        ]);
+
+        let width = 0;
+        let height = 0;
+        let targetX = 0;
+        let targetY = 0;
+        let drawnX = 0;
+        let drawnY = 0;
+        let previousHp = null;
+        let lastSentMovement = "idle";
+        let flashUntil = 0;
+        let damageUntil = 0;
+        let currentHp = 100;
+        let lastInputDebug = "none";
+        let lastStateDebug = "none";
+        let lastFetchError = "none";
+
+        function updateDebugStrip() {
+            debugStrip.textContent =
+                "href: " + location.href
+                + " | input: " + lastInputDebug
+                + " | state: " + lastStateDebug
+                + " | error: " + lastFetchError;
+        }
+
+        function resizeCanvas() {
+            const scale = window.devicePixelRatio || 1;
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = Math.round(width * scale);
+            canvas.height = Math.round(height * scale);
+            context.setTransform(scale, 0, 0, scale, 0, 0);
+        }
+
+        function setConnection(connected) {
+            connection.textContent = connected ? "Connected" : "Server offline";
+            connection.classList.toggle("offline", !connected);
+        }
+
+        async function sendInput(label) {
+            if (currentHp <= 0) {
+                return;
+            }
+            lastInputDebug = label + " (pending)";
+            updateDebugStrip();
+            try {
+                const response = await fetch("/input", {
+                    method: "POST",
+                    headers: { "Content-Type": "text/plain" },
+                    body: label
+                });
+                lastInputDebug = label + " (HTTP " + response.status + ")";
+                if (!response.ok) {
+                    throw new Error("input rejected");
+                }
+                lastFetchError = "none";
+                setConnection(true);
+            } catch (error) {
+                if (!lastInputDebug.includes("HTTP")) {
+                    lastInputDebug = label + " (failed)";
+                }
+                lastFetchError = error.message || String(error);
+                setConnection(false);
+            }
+            updateDebugStrip();
+        }
+
+        function currentMovementLabel() {
+            let label = "idle";
+            for (const key of heldKeys) {
+                label = movementLabels.get(key);
+            }
+            return label;
+        }
+
+        function updateMovementInput() {
+            if (currentHp <= 0) {
+                return;
+            }
+            const label = currentMovementLabel();
+            if (label !== lastSentMovement) {
+                lastSentMovement = label;
+                sendInput(label);
+            }
+        }
+
+        function showDamageFeedback() {
+            const now = performance.now();
+            flashUntil = now + 180;
+            damageUntil = now + 650;
+        }
+
+        async function pollState() {
+            try {
+                const response = await fetch("/state", { cache: "no-store" });
+                if (!response.ok) {
+                    throw new Error("state unavailable");
+                }
+                const stateText = await response.text();
+                lastStateDebug = stateText;
+                const state = JSON.parse(stateText);
+                const nextHp = Math.max(0, Math.min(100, Number(state.hp) || 0));
+                if (previousHp !== null && nextHp < previousHp) {
+                    showDamageFeedback();
+                }
+                previousHp = nextHp;
+                currentHp = nextHp;
+                if (currentHp <= 0) {
+                    heldKeys.clear();
+                    lastSentMovement = "idle";
+                    flashUntil = 0;
+                    damageUntil = 0;
+                }
+                targetX = Number(state.x) || 0;
+                targetY = Number(state.y) || 0;
+                tickValue.textContent = state.tick;
+                xValue.textContent = targetX.toFixed(1);
+                yValue.textContent = targetY.toFixed(1);
+                labelValue.textContent = state.label || "idle";
+                hpValue.textContent = currentHp;
+                hpFill.style.width = currentHp + "%";
+                hpFill.style.background =
+                    "hsl(" + Math.round(currentHp * 1.2) + ", 75%, 52%)";
+                waiting.hidden = Boolean(state.running);
+                knockedOut.hidden = currentHp > 0;
+                lastFetchError = "none";
+                setConnection(true);
+            } catch (error) {
+                lastFetchError = error.message || String(error);
+                setConnection(false);
+            }
+            updateDebugStrip();
+        }
+
+        function drawGrid() {
+            const gridSize = 40;
+            const offsetX = ((-drawnX * gridSize) % gridSize + gridSize) % gridSize;
+            const offsetY = ((drawnY * gridSize) % gridSize + gridSize) % gridSize;
+            context.strokeStyle = "rgba(112, 157, 207, 0.13)";
+            context.lineWidth = 1;
+            context.beginPath();
+            for (let x = offsetX; x < width; x += gridSize) {
+                context.moveTo(x, 0);
+                context.lineTo(x, height);
+            }
+            for (let y = offsetY; y < height; y += gridSize) {
+                context.moveTo(0, y);
+                context.lineTo(width, y);
+            }
+            context.stroke();
+        }
+
+        function drawPlayer() {
+            const playerX = width / 2;
+            const playerY = height / 2;
+            const knockedOutState = currentHp <= 0;
+            context.fillStyle = knockedOutState ? "#687080" : "#58a6ff";
+            context.shadowColor = knockedOutState
+                ? "rgba(104, 112, 128, 0.4)"
+                : "rgba(88, 166, 255, 0.65)";
+            context.shadowBlur = 18;
+            context.beginPath();
+            context.roundRect(playerX - 18, playerY - 18, 36, 36, 9);
+            context.fill();
+            context.shadowBlur = 0;
+            context.fillStyle = "#eaf4ff";
+            context.font = "12px Segoe UI";
+            context.textAlign = "center";
+            context.fillText("Player1", playerX, playerY - 28);
+        }
+
+        function drawFrame(timestamp) {
+            drawnX += (targetX - drawnX) * 0.12;
+            drawnY += (targetY - drawnY) * 0.12;
+            context.fillStyle = "#08101d";
+            context.fillRect(0, 0, width, height);
+            drawGrid();
+            drawPlayer();
+
+            if (timestamp < damageUntil) {
+                damage.style.left = width / 2 + 24 + "px";
+                damage.style.top = height / 2 - 36 + "px";
+                damage.style.opacity = String(
+                    Math.min(1, (damageUntil - timestamp) / 300));
+            } else {
+                damage.style.opacity = "0";
+            }
+            if (timestamp < flashUntil) {
+                context.fillStyle = "rgba(255, 35, 35, 0.2)";
+                context.fillRect(0, 0, width, height);
+            }
+            window.requestAnimationFrame(drawFrame);
+        }
+
+        window.addEventListener("resize", resizeCanvas);
+        window.addEventListener("keydown", (event) => {
+            if (movementLabels.has(event.code)) {
+                event.preventDefault();
+                if (!event.repeat && currentHp > 0) {
+                    heldKeys.add(event.code);
+                    updateMovementInput();
+                }
+            } else if (event.code === "Space") {
+                event.preventDefault();
+                if (!event.repeat && currentHp > 0) {
+                    sendInput("attack10");
+                }
+            }
+        });
+        window.addEventListener("keyup", (event) => {
+            if (movementLabels.has(event.code)) {
+                event.preventDefault();
+                heldKeys.delete(event.code);
+                updateMovementInput();
+            }
+        });
+
+        resizeCanvas();
+        fileWarning.hidden = location.protocol !== "file:";
+        updateDebugStrip();
+        pollState();
+        window.setInterval(pollState, 100);
+        window.requestAnimationFrame(drawFrame);
+    </script>
+</body>
+</html>

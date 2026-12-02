@@ -1,0 +1,24 @@
+# Build outputs
+build/
+*.exe
+*.o
+*.obj
+*.a
+*.dll
+
+# IDE settings
+.vscode/
+.vs/
+*.code-workspace
+
+# CMake-generated files
+CMakeCache.txt
+CMakeFiles/
+cmake-build-*/
+
+# Operating-system and temporary files
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+~$*.docx

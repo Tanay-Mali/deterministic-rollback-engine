@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rollback Engine - Standalone Demo</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            font-family: "Segoe UI", sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            overflow: hidden;
+            background: #08101d;
+            color: #e8f1ff;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .offline-banner {
+            position: fixed;
+            top: 8px;
+            left: 50%;
+            z-index: 2;
+            max-width: calc(100% - 32px);
+            padding: 7px 12px;
+            border: 1px solid rgba(255, 205, 93, 0.38);
+            border-radius: 6px;
+            background: rgba(54, 40, 16, 0.92);
+            color: #ffd76e;
+            font-size: 13px;
+            text-align: center;
+            transform: translateX(-50%);
+        }
+
+        .hud {
+            position: fixed;
+            top: 20px;
+            left: 24px;
+            min-width: 245px;
+            padding: 14px 16px;
+            border: 1px solid rgba(140, 190, 255, 0.25);
+            border-radius: 10px;
+            background: rgba(8, 16, 29, 0.84);
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+            line-height: 1.6;
+        }
+
+        .hp-track {
+            width: 200px;
+            height: 10px;
+            margin: 4px 0 6px;
+            overflow: hidden;
+            border-radius: 999px;
+            background: #273449;
+        }
+
+        #hp-fill {
+            width: 100%;
+            height: 100%;
+            background: #38d17b;
+            transition: width 0.18s ease, background 0.18s ease;
+        }
+
+        .connection {
+            position: fixed;
+            top: 24px;
+            right: 26px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: #78edaa;
+            font-weight: 600;
+        }
+
+        .connection-dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: #47e58b;
+            box-shadow: 0 0 12px #47e58b;
+        }
+
+        .controls {
+            position: fixed;
+            bottom: 22px;
+            left: 50%;
+            color: #aabbd5;
+            text-align: center;
+            transform: translateX(-50%);
+            white-space: nowrap;
+        }
+
+        .toast {
+            position: fixed;
+            right: 24px;
+            bottom: 64px;
+            padding: 10px 14px;
+            border: 1px solid rgba(255, 205, 93, 0.45);
+            border-radius: 8px;
+            background: rgba(54, 40, 16, 0.92);
+            color: #ffd76e;
+            opacity: 0;
+            transform: translateY(8px);
+            transition: opacity 0.2s ease, transform 0.2s ease;
+        }
+
+        .toast.visible {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .knocked-out {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            color: #ff4d4d;
+            font-size: clamp(38px, 8vw, 88px);
+            font-weight: 900;
+            letter-spacing: 0.08em;
+            text-shadow: 0 4px 16px #000;
+            transform: translate(-50%, -50%);
+        }
+
+        #damage {
+            position: fixed;
+            pointer-events: none;
+            color: #ff6565;
+            font-size: 24px;
+            font-weight: 800;
+            opacity: 0;
+            text-shadow: 0 2px 4px #000;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="game"></canvas>
+    <div class="offline-banner">
+        OFFLINE PREVIEW - not connected to the server. Open http://localhost:8080/live.html for the live version.
+    </div>
+
+    <section class="hud">
+        <div>HP <span id="hp-value">100</span></div>
+        <div class="hp-track"><div id="hp-fill"></div></div>
+        <div>Tick: <span id="tick">0</span></div>
+        <div>Position: (<span id="x">0</span>, <span id="y">0</span>)</div>
+        <div>Command: <span id="label">idle</span></div>
+    </section>
+
+    <div class="connection">
+        <span class="connection-dot"></span>
+        <span>Connected (Simulated)</span>
+    </div>
+    <div class="controls">
+        W A S D: move&nbsp;&nbsp;&nbsp; SPACE: take hit (-10 HP)&nbsp;&nbsp;&nbsp; R: revive
+    </div>
+    <div id="toast" class="toast">Rollback simulated: prediction corrected</div>
+    <div id="knocked-out" class="knocked-out" hidden>KNOCKED OUT</div>
+    <div id="damage">-10</div>
+
+    <script>
+        const canvas = document.getElementById("game");
+        const context = canvas.getContext("2d");
+        const hpFill = document.getElementById("hp-fill");
+        const hpValue = document.getElementById("hp-value");
+        const tickValue = document.getElementById("tick");
+        const xValue = document.getElementById("x");
+        const yValue = document.getElementById("y");
+        const labelValue = document.getElementById("label");
+        const damageElement = document.getElementById("damage");
+        const toastElement = document.getElementById("toast");
+        const knockedOutElement = document.getElementById("knocked-out");
+
+        const heldKeys = new Set();
+        const movementKeys = new Map([
+            ["KeyW", { label: "w", dx: 0, dy: 1 }],
+            ["ArrowUp", { label: "w", dx: 0, dy: 1 }],
+            ["KeyA", { label: "a", dx: -1, dy: 0 }],
+            ["ArrowLeft", { label: "a", dx: -1, dy: 0 }],
+            ["KeyS", { label: "s", dx: 0, dy: -1 }],
+            ["ArrowDown", { label: "s", dx: 0, dy: -1 }],
+            ["KeyD", { label: "d", dx: 1, dy: 0 }],
+            ["ArrowRight", { label: "d", dx: 1, dy: 0 }]
+        ]);
+
+        let canvasWidth = 0;
+        let canvasHeight = 0;
+        let targetX = 0;
+        let targetY = 0;
+        let drawnX = 0;
+        let drawnY = 0;
+        let tick = 0;
+        let hp = 100;
+        let lastCommand = "idle";
+        let flashUntil = 0;
+        let damageUntil = 0;
+
+        function resizeCanvas() {
+            const scale = window.devicePixelRatio || 1;
+            canvasWidth = window.innerWidth;
+            canvasHeight = window.innerHeight;
+            canvas.width = Math.round(canvasWidth * scale);
+            canvas.height = Math.round(canvasHeight * scale);
+            context.setTransform(scale, 0, 0, scale, 0, 0);
+        }
+
+        function updateHud() {
+            hpValue.textContent = hp;
+            hpFill.style.width = hp + "%";
+            hpFill.style.background =
+                "hsl(" + Math.round(hp * 1.2) + ", 75%, 52%)";
+            knockedOutElement.hidden = hp > 0;
+            tickValue.textContent = tick;
+            xValue.textContent = targetX.toFixed(0);
+            yValue.textContent = targetY.toFixed(0);
+            labelValue.textContent = lastCommand;
+        }
+
+        function applyHit() {
+            if (hp <= 0) {
+                return;
+            }
+            hp = Math.max(0, hp - 10);
+            lastCommand = "attack10";
+            flashUntil = performance.now() + 180;
+            damageUntil = performance.now() + 650;
+            updateHud();
+        }
+
+        function applyTick() {
+            tick += 1;
+            if (hp <= 0) {
+                heldKeys.clear();
+                updateHud();
+                return;
+            }
+            let move = null;
+            for (const key of heldKeys) {
+                move = movementKeys.get(key);
+            }
+
+            if (move) {
+                targetX += move.dx * 20;
+                targetY += move.dy * 20;
+                lastCommand = move.label;
+            } else {
+                lastCommand = "idle";
+            }
+            updateHud();
+        }
+
+        function showRollbackToast() {
+            toastElement.classList.add("visible");
+            window.setTimeout(() => {
+                toastElement.classList.remove("visible");
+            }, 1500);
+        }
+
+        function drawGrid() {
+            const gridSize = 48;
+            const offsetX = ((-drawnX * 2) % gridSize + gridSize) % gridSize;
+            const offsetY = ((drawnY * 2) % gridSize + gridSize) % gridSize;
+            context.strokeStyle = "rgba(112, 157, 207, 0.13)";
+            context.lineWidth = 1;
+            context.beginPath();
+            for (let x = offsetX; x < canvasWidth; x += gridSize) {
+                context.moveTo(x, 0);
+                context.lineTo(x, canvasHeight);
+            }
+            for (let y = offsetY; y < canvasHeight; y += gridSize) {
+                context.moveTo(0, y);
+                context.lineTo(canvasWidth, y);
+            }
+            context.stroke();
+        }
+
+        function drawPlayer() {
+            const playerX = canvasWidth / 2;
+            const playerY = canvasHeight / 2;
+            context.fillStyle = "#58a6ff";
+            context.shadowColor = "rgba(88, 166, 255, 0.65)";
+            context.shadowBlur = 18;
+            context.beginPath();
+            context.roundRect(playerX - 18, playerY - 18, 36, 36, 9);
+            context.fill();
+            context.shadowBlur = 0;
+            context.fillStyle = "#eaf4ff";
+            context.font = "12px Segoe UI";
+            context.textAlign = "center";
+            context.fillText("Player1", playerX, playerY - 28);
+        }
+
+        function drawFrame(timestamp) {
+            drawnX += (targetX - drawnX) * 0.12;
+            drawnY += (targetY - drawnY) * 0.12;
+            context.fillStyle = "#08101d";
+            context.fillRect(0, 0, canvasWidth, canvasHeight);
+            drawGrid();
+            drawPlayer();
+
+            if (timestamp < damageUntil) {
+                damageElement.style.left = canvasWidth / 2 + 24 + "px";
+                damageElement.style.top = canvasHeight / 2 - 36 + "px";
+                damageElement.style.opacity = String(
+                    Math.min(1, (damageUntil - timestamp) / 300));
+            } else {
+                damageElement.style.opacity = "0";
+            }
+            if (timestamp < flashUntil) {
+                context.fillStyle = "rgba(255, 35, 35, 0.2)";
+                context.fillRect(0, 0, canvasWidth, canvasHeight);
+            }
+            requestAnimationFrame(drawFrame);
+        }
+
+        window.addEventListener("resize", resizeCanvas);
+        window.addEventListener("keydown", (event) => {
+            if (movementKeys.has(event.code)) {
+                event.preventDefault();
+                if (!event.repeat && hp > 0) {
+                    heldKeys.add(event.code);
+                }
+            } else if (event.code === "Space") {
+                event.preventDefault();
+                if (!event.repeat) {
+                    applyHit();
+                }
+            } else if (event.code === "KeyR") {
+                event.preventDefault();
+                if (!event.repeat) {
+                    hp = 100;
+                    flashUntil = 0;
+                    damageUntil = 0;
+                    updateHud();
+                }
+            }
+        });
+        window.addEventListener("keyup", (event) => {
+            if (movementKeys.has(event.code)) {
+                event.preventDefault();
+                heldKeys.delete(event.code);
+            }
+        });
+
+        resizeCanvas();
+        updateHud();
+        window.setInterval(applyTick, 500);
+        window.setInterval(showRollbackToast, 4000);
+        window.requestAnimationFrame(drawFrame);
+    </script>
+</body>
+</html>
